@@ -319,10 +319,14 @@ def _manifest_csv(plan, image_records):
     return output.getvalue()
 
 
-def _run_export(app, job_id, selection, actor):
+def _run_export(app, job_id, selection, actor, background_job_id=None):
     with app.app_context():
         job = _read_job(job_id, app)
+        if not job:
+            raise RuntimeError('Export metadata is not available yet.')
         try:
+            if background_job_id is not None:
+                job['background_job_id'] = background_job_id
             job.update(status='Preparing', progress=2)
             _write_job(job, app)
             plan = _build_plan(selection)
@@ -505,14 +509,22 @@ def create_training_dataset_export():
     job_id = uuid.uuid4().hex
     actor = session.get('user_name', 'Admin')
     from background_jobs import enqueue
-    background = enqueue('training_export', {
-        'job_id': job_id, 'selection': selection, 'actor': actor,
-    }, session.get('user_id'), actor)
     job = {'id': job_id, 'status': 'Queued', 'progress': 0, 'created_at': datetime.utcnow().isoformat() + 'Z',
            'created_by': actor, 'selection': selection, 'summary': preview,
-           'background_job_id': background.id, 'error': ''}
+           'error': ''}
     _write_job(job)
-    return jsonify(job), 202
+    # Publish the queue entry only after the metadata exists. The worker
+    # obtains its own background ID from the queue payload handler.
+    try:
+        background = enqueue('training_export', {
+            'job_id': job_id, 'selection': selection, 'actor': actor,
+        }, session.get('user_id'), actor)
+    except Exception:
+        db.session.rollback()
+        job.update(status='Failed', error='Could not queue export.')
+        _write_job(job)
+        raise
+    return jsonify(_read_job(job_id) or job), 202
 
 
 @training_export_bp.route('/api/training-datasets/exports')
@@ -550,7 +562,8 @@ def download_training_dataset_export(job_id):
     path = os.path.abspath(os.path.join(_export_root(), job['file_name']))
     if os.path.commonpath([path, os.path.abspath(_export_root())]) != os.path.abspath(_export_root()) or not os.path.isfile(path):
         return jsonify({'error': 'Export file is missing.'}), 404
-    return send_file(path, as_attachment=True, download_name=job.get('download_name') or 'training_dataset.zip')
+    return send_file(path, as_attachment=True, download_name=job.get('download_name') or 'training_dataset.zip',
+                     mimetype='application/zip', conditional=True, max_age=0)
 
 
 @training_export_bp.route('/api/training-datasets/exports/<job_id>', methods=['DELETE'])

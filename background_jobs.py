@@ -156,7 +156,7 @@ def _run_training_export(job):
         raise ValueError('Training export payload is incomplete.')
     from training_export_routes import _read_job, _run_export
     _run_export(current_app._get_current_object(), legacy_job_id, selection,
-                payload.get('actor') or job.created_by_name or 'Admin')
+                payload.get('actor') or job.created_by_name or 'Admin', background_job_id=job.id)
     result = _read_job(legacy_job_id)
     if not result or result.get('status') != 'Completed':
         raise RuntimeError((result or {}).get('error') or 'Training dataset export failed.')
